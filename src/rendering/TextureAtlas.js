@@ -32,6 +32,16 @@ export async function loadTextureAtlas() {
 
   const tiles = new Map();
   const previews = new Map();
+  const images = await Promise.all(keys.map(async (key) => {
+    const source = TEXTURE_SOURCES[key].src;
+    if (!source) return null;
+    try {
+      return await loadImage(new URL(source, import.meta.url).href);
+    } catch (error) {
+      console.warn(`Using fallback texture for ${key}`, error);
+      return null;
+    }
+  }));
 
   for (let index = 0; index < keys.length; index++) {
     const key = keys[index];
@@ -44,14 +54,7 @@ export async function loadTextureAtlas() {
     context.fillStyle = definition.fallback;
     context.fillRect(x, y, TILE_SIZE, TILE_SIZE);
 
-    if (definition.src) {
-      try {
-        const image = await loadImage(new URL(definition.src, import.meta.url).href);
-        context.drawImage(image, x, y, TILE_SIZE, TILE_SIZE);
-      } catch (error) {
-        console.warn(`Using fallback texture for ${key}`, error);
-      }
-    }
+    if (images[index]) context.drawImage(images[index], x, y, TILE_SIZE, TILE_SIZE);
     if (key === "coal_ore" && definition.src) {
       // keep the source image as-is; the fallback pattern only applies if the image fails to load
     } else if (key === "iron_ore" && definition.src) {
@@ -74,6 +77,7 @@ export async function loadTextureAtlas() {
   }
 
   const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
   texture.magFilter = THREE.NearestFilter;
   texture.minFilter = THREE.NearestFilter;
   texture.generateMipmaps = false;

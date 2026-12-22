@@ -23,6 +23,12 @@ export class Player {
   }
 
   update(deltaSeconds) {
+    if (!this.isAreaLoaded(this.position)) {
+      this.velocity.set(0, 0, 0);
+      this.updateCamera();
+      this.updateRotation();
+      return;
+    }
     this.unstuckCooldown = Math.max(0, this.unstuckCooldown - deltaSeconds);
     if (!this.canOccupy(this.position) && this.unstuckCooldown === 0) {
       this.unstuck();
@@ -109,11 +115,22 @@ export class Player {
     const minZ = Math.floor(position.z - half);
     const maxZ = Math.floor(position.z + half);
 
+    if (!this.isAreaLoaded(position)) return false;
     for (let y = minY; y <= maxY; y++) {
       for (let z = minZ; z <= maxZ; z++) {
         for (let x = minX; x <= maxX; x++) {
           if (isSolid(this.chunkManager.getBlock(x, y, z))) return false;
         }
+      }
+    }
+    return true;
+  }
+
+  isAreaLoaded(position) {
+    const half = PLAYER_WIDTH / 2;
+    for (const x of [position.x - half, position.x + half]) {
+      for (const z of [position.z - half, position.z + half]) {
+        if (!this.chunkManager.hasGeneratedChunkAtWorld(x, z)) return false;
       }
     }
     return true;

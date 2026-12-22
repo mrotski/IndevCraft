@@ -86,6 +86,7 @@ export class Atmosphere {
     this.moonSprite.material.opacity = 0.25 + 0.75 * moonFactor;
     this.sunSprite.position.copy(playerPosition).add(sunOffset);
     this.moonSprite.position.copy(playerPosition).add(moonOffset);
+    return daylight;
   }
 }
 

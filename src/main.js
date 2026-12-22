@@ -1,5 +1,5 @@
 import { Blocks, isSolid } from "./blocks/BlockTypes.js";
-import { WORLD_HEIGHT } from "./constants.js";
+import { CHUNK_SIZE, WORLD_HEIGHT } from "./constants.js";
 import { SaveManager } from "./storage/SaveManager.js";
 import { SettingsManager } from "./storage/SettingsManager.js";
 import { BlockParticles } from "./rendering/BlockParticles.js";
@@ -26,9 +26,9 @@ export async function startGame() {
   }
 
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
-  renderer.setPixelRatio(window.devicePixelRatio || 1);
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
   renderer.setSize(window.innerWidth, window.innerHeight);
-  renderer.outputEncoding = THREE.sRGBEncoding;
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
 
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(0x6faddb);
@@ -52,9 +52,13 @@ export async function startGame() {
   const chunkManager = new ChunkManager(scene, saveManager, saveManager.seed, textureAtlas);
   chunkManager.renderDistance = settingsManager.getRenderDistanceRadius();
   const savedPlayer = saveManager.getPlayer();
-  const savedChunk = savedPlayer?.position
+  const validSavedCoordinates = Array.isArray(savedPlayer?.position) &&
+    savedPlayer.position.length === 3 && savedPlayer.position.every(Number.isFinite) &&
+    savedPlayer.position.every((value) => Math.abs(value) < 1e7);
+  const savedChunk = validSavedCoordinates
     ? chunkManager.worldToChunk(savedPlayer.position[0], savedPlayer.position[2])
     : { cx: 0, cz: 0 };
+  chunkManager.ensureChunkAt(savedChunk.cx * CHUNK_SIZE, savedChunk.cz * CHUNK_SIZE);
   chunkManager.queueNearbyChunks(savedChunk.cx, savedChunk.cz);
   chunkManager.generatePending(25);
   chunkManager.rebuildDirtyMeshes(25);
@@ -64,16 +68,16 @@ export async function startGame() {
     value: saveManager.getWorldTime(),
   };
   const hasValidSavedPosition =
-    savedPlayer &&
-    savedPlayer.position.length === 3 &&
+    validSavedCoordinates &&
     savedPlayer.position[1] > 2 &&
     savedPlayer.position[1] < WORLD_HEIGHT - 2 &&
     canPlayerOccupy(new THREE.Vector3(...savedPlayer.position), chunkManager);
+  if (!hasValidSavedPosition) chunkManager.ensureChunkAt(0, 0);
   const startPosition = hasValidSavedPosition
     ? new THREE.Vector3(...savedPlayer.position)
     : chunkManager.findSpawn();
 
-  if (hasValidSavedPosition && savedPlayer?.rotation) {
+  if (hasValidSavedPosition && Array.isArray(savedPlayer?.rotation) && savedPlayer.rotation.length === 2 && savedPlayer.rotation.every(Number.isFinite)) {
     controls.pitch = savedPlayer.rotation[0];
     controls.yaw = savedPlayer.rotation[1];
   }
@@ -89,6 +93,7 @@ export async function startGame() {
   let pauseMenu = null;
   let creativeInventory = null;
   let chat = null;
+  let loadingWorld = false;
   const hud = new HUD(saveManager.seed, textureAtlas, hotbarItems, () => pauseMenu?.isOpen() || chat?.isOpen() || creativeInventory?.isOpen());
   const blockParticles = new BlockParticles(scene, textureAtlas, camera);
   const syncHotbar = () => {
@@ -115,6 +120,7 @@ export async function startGame() {
     }
   };
   chat = new Chat({
+    canOpen: () => !pauseMenu?.isOpen() && !creativeInventory?.isOpen(),
     onCommand(command) {
       return runCommand(command, player, chunkManager, saveWorld, setWorldTime);
     },
@@ -146,18 +152,18 @@ export async function startGame() {
       }
     },
     onSave(name) {
-      saveWorld();
+      if (!saveWorld()) return null;
       return saveManager.saveNamed(name);
     },
     onLoad(name) {
-      saveWorld();
+      if (!saveWorld()) return;
       if (!saveManager.loadNamed(name)) return;
+      loadingWorld = true;
       window.location.reload();
     },
     onRenderDistanceChange(preset) {
       const radius = Number.isFinite(Number(preset)) ? Number(preset) : settingsManager.getRenderDistanceRadius();
       chunkManager.renderDistance = radius;
-      chunkManager.prepareAreaAround(player.position.x, player.position.z, 96);
     },
     onFogChange(enabled) {
       atmosphere.setFogEnabled(enabled);
@@ -180,6 +186,7 @@ export async function startGame() {
     event.preventDefault();
     if (!controls.pointerLocked) {
       canvas.requestPointerLock();
+      return;
     }
     if (event.button !== 0 && event.button !== 2) return;
     const hit = chunkManager.raycast(player.camera.position, player.getViewDirection(), 8);
@@ -251,6 +258,7 @@ export async function startGame() {
     }
     if (event.code === "KeyR") {
       event.preventDefault();
+      chunkManager.ensureChunkAt(0, 0);
       player.position.copy(chunkManager.findSpawn());
       player.velocity.set(0, 0, 0);
       saveWorld();
@@ -264,10 +272,14 @@ export async function startGame() {
   }
 
   window.addEventListener("resize", onResize);
-  window.addEventListener("beforeunload", () => saveWorld());
+  window.addEventListener("beforeunload", () => {
+    if (!loadingWorld) saveWorld();
+  });
+  syncInputState();
 
   let lastFrameTime = 0;
   let renderedFrames = 0;
+  let lastSaveAttempt = performance.now();
 
   function animate() {
     requestAnimationFrame(animate);
@@ -275,8 +287,13 @@ export async function startGame() {
     const deltaSeconds = lastFrameTime > 0 ? Math.min((now - lastFrameTime) / 1000, 0.05) : 1 / 60;
     const fps = lastFrameTime > 0 ? Math.round(1000 / (now - lastFrameTime)) : 60;
     lastFrameTime = now;
+    if (saveManager.hasPendingChanges && now - lastSaveAttempt >= 30000) {
+      lastSaveAttempt = now;
+      saveWorld();
+    }
 
     if (pendingTeleport) {
+      chunkManager.requestChunkAt(pendingTeleport.worldX, pendingTeleport.worldZ);
       const ready = chunkManager.hasGeneratedChunkAtWorld(pendingTeleport.worldX, pendingTeleport.worldZ);
       if (ready) {
         if (pendingTeleport.useSurface) {
@@ -290,11 +307,14 @@ export async function startGame() {
       }
     }
 
-    player.update(deltaSeconds);
+    if (!pauseMenu.isOpen() && !creativeInventory.isOpen() && !chat.isOpen()) {
+      player.update(deltaSeconds);
+    }
     blockParticles.update(deltaSeconds);
     chunkManager.update(player.position, deltaSeconds);
-    worldTimeState.value += deltaSeconds * 1000;
-    atmosphere.update(player.position, worldTimeState.value, deltaSeconds);
+    if (!pauseMenu.isOpen()) worldTimeState.value += deltaSeconds * 1000;
+    const daylight = atmosphere.update(player.position, worldTimeState.value, deltaSeconds);
+    chunkManager.meshBuilder.setDaylight(daylight);
     hud.update(fps, player, chunkManager);
     renderer.render(scene, player.camera);
 
@@ -310,7 +330,9 @@ export async function startGame() {
     saveManager.setHotbar(hotbarItems);
     saveManager.setPlayer(player.position, new THREE.Vector2(controls.pitch, controls.yaw));
     saveManager.setWorldTime(worldTimeState.value);
-    saveManager.flush();
+    const saved = saveManager.flush();
+    if (!saved) chat?.addMessage("World could not be saved. Browser storage may be full or unavailable.");
+    return saved;
   }
 
   function setWorldTime(worldTimeMs) {
@@ -325,45 +347,26 @@ async function runCommand(command, player, chunkManager, saveWorld, setWorldTime
 
   if (name === "tp") {
     const values = parts.map(Number);
-    if (parts.length !== values.length || values.some((value) => Number.isNaN(value))) {
+    if ((values.length !== 2 && values.length !== 3) ||
+        values.some((value) => !Number.isFinite(value) || Math.abs(value) > 1e6)) {
       return "Usage: /tp <x> <y> <z> or /tp <x> <z>";
     }
-
-    const playerChunkLoaded = chunkManager.hasGeneratedChunkAtWorld(player.position.x, player.position.z);
-    const [targetX, targetZ] = values.length === 2 ? values : [values[0], values[2]];
-    const targetChunkLoaded = chunkManager.hasGeneratedChunkAtWorld(targetX, targetZ);
-
-    if (!playerChunkLoaded && !targetChunkLoaded) {
-      await chunkManager.waitForChunkLoadedAt(targetX, targetZ);
+    const [x, y, z] = values.length === 2 ? [values[0], 0, values[1]] : values;
+    if (values.length === 3 && (y < 1 || y > WORLD_HEIGHT - 2)) {
+      return `Y must be between 1 and ${WORLD_HEIGHT - 2}.`;
     }
-
-    if (values.length === 2) {
-      const [x, z] = values;
-      if (chunkManager.hasGeneratedChunkAtWorld(x, z)) {
-        player.position.copy(chunkManager.findSurfacePosition(x, z));
-        player.velocity.set(0, 0, 0);
-        saveWorld();
-        return `Teleported to ${player.position.x.toFixed(1)} ${player.position.y.toFixed(1)} ${player.position.z.toFixed(1)}`;
-      }
-
-      chunkManager.prepareAreaAround(x, z, 96);
-      pendingTeleport = { worldX: x, worldZ: z, x, y: 0, z, useSurface: true };
+    const useSurface = values.length === 2;
+    if (!chunkManager.hasGeneratedChunkAtWorld(x, z)) {
+      pendingTeleport = { worldX: x, worldZ: z, x, y, z, useSurface };
+      chunkManager.requestChunkAt(x, z);
       return "Preparing destination terrain...";
-    } else if (values.length === 3) {
-      const [x, y, z] = values;
-      if (chunkManager.hasGeneratedChunkAtWorld(x, z)) {
-        player.position.set(x, y, z);
-        player.velocity.set(0, 0, 0);
-        saveWorld();
-        return `Teleported to ${player.position.x.toFixed(1)} ${player.position.y.toFixed(1)} ${player.position.z.toFixed(1)}`;
-      }
-
-      chunkManager.prepareAreaAround(x, z, 96);
-      pendingTeleport = { worldX: x, worldZ: z, x, y, z, useSurface: false };
-      return "Preparing destination terrain...";
-    } else {
-      return "Usage: /tp <x> <y> <z> or /tp <x> <z>";
     }
+    pendingTeleport = null;
+    if (useSurface) player.position.copy(chunkManager.findSurfacePosition(x, z));
+    else player.position.set(x, y, z);
+    player.velocity.set(0, 0, 0);
+    saveWorld();
+    return `Teleported to ${player.position.x.toFixed(1)} ${player.position.y.toFixed(1)} ${player.position.z.toFixed(1)}`;
   }
 
   if (name === "time") {

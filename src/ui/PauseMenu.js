@@ -29,6 +29,7 @@ export class PauseMenu {
     document.getElementById("backFromLoad").addEventListener("click", () => this.showMainPanel());
     this.renderDistanceSlider.addEventListener("input", () => this.setRenderDistance(this.renderDistanceSlider.value));
     this.fogToggle.addEventListener("click", () => this.toggleFog());
+    this.saveInput.addEventListener("input", () => this.saveInput.setCustomValidity(""));
   }
 
   isOpen() {
@@ -69,6 +70,7 @@ export class PauseMenu {
 
   showSavePanel() {
     this.setPanel(this.savePanel);
+    this.saveInput.setCustomValidity("");
     this.saveInput.value = this.saveManager.activeName;
     this.saveInput.focus();
     this.saveInput.select();
@@ -85,6 +87,9 @@ export class PauseMenu {
     if (savedName) {
       this.saveInput.value = savedName;
       this.showMainPanel();
+    } else {
+      this.saveInput.setCustomValidity(name ? "Could not save. Browser storage may be full or unavailable." : "Enter a world name.");
+      this.saveInput.reportValidity();
     }
   }
 

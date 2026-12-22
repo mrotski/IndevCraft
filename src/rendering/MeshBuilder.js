@@ -1,5 +1,5 @@
 import { CHUNK_SIZE, FACE_DIRECTIONS, WORLD_HEIGHT } from "../constants.js";
-import { BlockData, Blocks, getBlockTextureKey, occludesFaces } from "../blocks/BlockTypes.js";
+import { BlockData, Blocks, getBlockTextureKey, isTransparent } from "../blocks/BlockTypes.js";
 
 const FACE_VERTICES = {
   north: [
@@ -55,6 +55,16 @@ export class MeshBuilder {
     this.chunkManager = chunkManager;
     this.textureAtlas = textureAtlas;
     this.material = this.createMaterial();
+    this.opaqueMaterial = this.material.clone();
+    this.opaqueMaterial.transparent = false;
+    this.opaqueMaterial.depthWrite = true;
+    this.glassMaterial = this.opaqueMaterial.clone();
+    this.glassMaterial.side = THREE.DoubleSide;
+    this.glassMaterial.alphaTest = 0.08;
+    this.waterMaterial = this.material.clone();
+    this.waterMaterial.side = THREE.DoubleSide;
+    this.waterMaterial.depthWrite = false;
+    this.waterMaterial.opacity = 0.68;
   }
 
   createMaterial() {
@@ -65,6 +75,13 @@ export class MeshBuilder {
       alphaTest: 0.05,
       side: THREE.FrontSide,
     });
+  }
+
+  setDaylight(daylight) {
+    const brightness = 0.18 + 0.82 * daylight;
+    for (const material of [this.opaqueMaterial, this.glassMaterial, this.waterMaterial]) {
+      material.color.setScalar(brightness);
+    }
   }
 
   build(chunk) {
@@ -209,7 +226,6 @@ export class MeshBuilder {
     if (chunk.meshes) {
       for (const mesh of chunk.meshes) {
         if (mesh.geometry && mesh.geometry.dispose) mesh.geometry.dispose();
-        if (mesh.material && mesh.material.dispose) mesh.material.dispose();
         if (mesh.parent && typeof mesh.parent.remove === "function") mesh.parent.remove(mesh);
       }
       chunk.meshes = null;
@@ -249,18 +265,13 @@ export class MeshBuilder {
       return mesh;
     };
 
-    const opaqueMaterial = this.material.clone();
-    opaqueMaterial.side = THREE.FrontSide;
-    opaqueMaterial.transparent = false;
-    opaqueMaterial.depthWrite = true;
-
     const opaqueMesh = addMeshFromArrays(
       positionsOpaque,
       normalsOpaque,
       uvsOpaque,
       colorsOpaque,
       indicesOpaque,
-      opaqueMaterial,
+      this.opaqueMaterial,
     );
     if (opaqueMesh) meshes.push(opaqueMesh);
 
@@ -286,19 +297,13 @@ export class MeshBuilder {
     }
 
     if (positionsGlass.length > 0) {
-      const glassMaterial = this.material.clone();
-      glassMaterial.side = THREE.DoubleSide;
-      glassMaterial.transparent = false;
-      glassMaterial.alphaTest = 0.08;
-      glassMaterial.depthWrite = true;
-
       const glassMesh = addMeshFromArrays(
         positionsGlass,
         normalsGlass,
         uvsGlass,
         colorsGlass,
         indicesGlass,
-        glassMaterial,
+        this.glassMaterial,
       );
       if (glassMesh) {
         glassMesh.renderOrder = 1.2;
@@ -307,19 +312,13 @@ export class MeshBuilder {
     }
 
     if (positionsWater.length > 0) {
-      const waterMaterial = this.material.clone();
-      waterMaterial.side = THREE.DoubleSide;
-      waterMaterial.transparent = true;
-      waterMaterial.depthWrite = false;
-      waterMaterial.blending = THREE.NormalBlending;
-
       const waterMesh = addMeshFromArrays(
         positionsWater,
         normalsWater,
         uvsWater,
         colorsWater,
         indicesWater,
-        waterMaterial,
+        this.waterMaterial,
       );
       if (waterMesh) {
         waterMesh.renderOrder = 2;
@@ -345,7 +344,11 @@ export class MeshBuilder {
       y + face.offset[1],
       worldZ + face.offset[2],
     );
-    return !occludesFaces(neighbor);
+    const block = chunk.getBlock(x, y, z);
+    if (neighbor === Blocks.AIR) return true;
+    if (!isTransparent(neighbor)) return false;
+    if (neighbor === block) return false;
+    return !isTransparent(block) || block === Blocks.GLASS;
   }
 
   addFace(chunk, x, y, z, block, face, positions, normals, indices, colors, uvs, vertex) {

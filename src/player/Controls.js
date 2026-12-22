@@ -12,7 +12,7 @@ export class Controls {
     });
 
     document.addEventListener("mousemove", (event) => {
-      if (!this.pointerLocked) return;
+      if (!this.pointerLocked || !this.inputEnabled) return;
       const sensitivity = 0.0024;
       this.yaw += event.movementX * sensitivity;
       this.pitch += event.movementY * sensitivity;
@@ -21,6 +21,7 @@ export class Controls {
     });
 
     document.addEventListener("keydown", (event) => {
+      if (!this.inputEnabled) return;
       this.keys.add(event.code);
       if (["Space", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(event.code)) {
         event.preventDefault();
@@ -30,6 +31,10 @@ export class Controls {
     document.addEventListener("keyup", (event) => {
       this.keys.delete(event.code);
     });
+    document.addEventListener("pointerlockchange", () => {
+      if (!this.pointerLocked) this.keys.clear();
+    });
+    window.addEventListener("blur", () => this.keys.clear());
   }
 
   isDown(code) {

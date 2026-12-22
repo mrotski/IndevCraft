@@ -1,10 +1,16 @@
 import { SAVE_INDEX_KEY, SAVE_KEY } from "../constants.js";
+import { BlockData, HOTBAR_BLOCKS } from "../blocks/BlockTypes.js";
 
 const HOTBAR_SLOTS = 9;
 
 export class SaveManager {
   constructor() {
-    this.activeName = localStorage.getItem(SAVE_INDEX_KEY) ?? "World 1";
+    this.hasPendingChanges = false;
+    try {
+      this.activeName = localStorage.getItem(SAVE_INDEX_KEY) ?? "World 1";
+    } catch {
+      this.activeName = "World 1";
+    }
     this.data = this.loadActive();
   }
 
@@ -26,7 +32,7 @@ export class SaveManager {
       seed,
       player: null,
       worldTimeMs: 0,
-      hotbar: Array(HOTBAR_SLOTS).fill(null),
+      hotbar: [...HOTBAR_BLOCKS],
       chunks: {},
       savedAt: Date.now(),
     };
@@ -75,21 +81,34 @@ export class SaveManager {
     if (!this.data) return;
     if (!this.data.chunks[key]) this.data.chunks[key] = {};
     this.data.chunks[key][localIndex] = blockId;
+    this.hasPendingChanges = true;
   }
 
   flush() {
-    if (!this.data) return;
+    if (!this.data) return false;
     this.data.name = this.activeName;
     this.data.savedAt = Date.now();
-    localStorage.setItem(this.getStorageKey(this.activeName), JSON.stringify(this.data));
-    localStorage.setItem(SAVE_INDEX_KEY, this.activeName);
+    try {
+      localStorage.setItem(this.getStorageKey(this.activeName), JSON.stringify(this.data));
+      localStorage.setItem(SAVE_INDEX_KEY, this.activeName);
+      this.hasPendingChanges = false;
+      return true;
+    } catch (error) {
+      console.warn("Could not save world", error);
+      return false;
+    }
   }
 
   saveNamed(name) {
     const normalizedName = this.normalizeName(name);
     if (!normalizedName) return null;
+    const previousName = this.activeName;
     this.activeName = normalizedName;
-    this.flush();
+    if (!this.flush()) {
+      this.activeName = previousName;
+      this.data.name = previousName;
+      return null;
+    }
     return normalizedName;
   }
 
@@ -167,11 +186,11 @@ export class SaveManager {
 
   normalizeHotbar(hotbar) {
     const empty = Array(HOTBAR_SLOTS).fill(null);
-    if (!Array.isArray(hotbar)) return empty;
+    if (!Array.isArray(hotbar)) return [...HOTBAR_BLOCKS];
     for (let index = 0; index < HOTBAR_SLOTS; index++) {
       const value = Number(hotbar[index]);
-      empty[index] = Number.isFinite(value) && value > 0 ? value : null;
+      empty[index] = Number.isInteger(value) && value > 0 && BlockData[value] ? value : null;
     }
-    return empty;
+    return empty.every((value) => value === null) ? [...HOTBAR_BLOCKS] : empty;
   }
 }

@@ -9,6 +9,7 @@ export class Chunk {
     this.sunLight = new Uint8Array(this.blocks.length);
     this.blockLight = new Uint8Array(this.blocks.length);
     this.dirty = true;
+    this.lightDirty = true;
     this.mesh = null;
     this.hasGenerated = false;
   }
@@ -30,6 +31,7 @@ export class Chunk {
     if (!this.inBounds(x, y, z)) return false;
     this.blocks[Chunk.index(x, y, z)] = blockId;
     this.dirty = true;
+    this.lightDirty = true;
     return true;
   }
 
@@ -54,7 +56,6 @@ export class Chunk {
     const disposeMesh = (mesh) => {
       if (!mesh) return;
       if (mesh.geometry && mesh.geometry.dispose) mesh.geometry.dispose();
-      if (mesh.material && mesh.material.dispose) mesh.material.dispose();
       if (mesh.parent && typeof mesh.parent.remove === "function") mesh.parent.remove(mesh);
     };
 
@@ -63,9 +64,9 @@ export class Chunk {
         disposeMesh(mesh);
       }
       this.meshes = null;
+    } else {
+      disposeMesh(this.mesh);
     }
-
-    disposeMesh(this.mesh);
     this.mesh = null;
   }
 }

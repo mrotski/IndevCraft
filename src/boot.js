@@ -2,7 +2,6 @@ const loading = document.getElementById("loading");
 
 const THREE_URLS = [
   new URL("../vendor/three.min.js", import.meta.url).href,
-  "https://unpkg.com/three@0.155.0/build/three.min.js",
 ];
 
 start();

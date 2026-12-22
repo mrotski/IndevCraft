@@ -1,5 +1,5 @@
 export class Chat {
-  constructor({ onCommand, onShow, onHide }) {
+  constructor({ onCommand, onShow, onHide, canOpen = () => true }) {
     this.onCommand = onCommand;
     this.onShow = onShow;
     this.onHide = onHide;
@@ -14,7 +14,7 @@ export class Chat {
       const activeElement = document.activeElement;
       const isTyping = activeElement && (activeElement.tagName === "INPUT" || activeElement.tagName === "TEXTAREA" || activeElement.isContentEditable);
 
-      if (!this.open && !isTyping && event.code === "KeyT") {
+      if (!this.open && !isTyping && canOpen() && event.code === "KeyT") {
         event.preventDefault();
         this.show();
         return;
@@ -28,7 +28,10 @@ export class Chat {
 
     this.input.addEventListener("keydown", (event) => {
       event.stopPropagation();
-      if (event.code === "Enter") {
+      if (event.code === "Escape") {
+        event.preventDefault();
+        this.hide();
+      } else if (event.code === "Enter") {
         event.preventDefault();
         this.submit();
       }

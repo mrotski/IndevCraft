@@ -26,9 +26,9 @@ export class ChunkManager {
     this.dirtySet = new Set();
     this.workAccumulator = 0;
     this.generatingSet = new Set();
-    this.chunkReadyResolvers = new Map();
     this.worker = null;
     this.workerFallback = false;
+    this.maxInFlight = 4;
     this.createWorker();
   }
 
@@ -78,6 +78,7 @@ export class ChunkManager {
 
   generatePending(budget) {
     for (let i = 0; i < budget && this.pending.length; i++) {
+      if (this.worker && !this.workerFallback && this.generatingSet.size >= this.maxInFlight) break;
       const key = this.pending.shift();
       if (!key) break;
       this.pendingSet.delete(key);
@@ -92,9 +93,6 @@ export class ChunkManager {
       const chunk = new Chunk(cx, cz);
       this.terrain.generateBase(chunk);
       this.caves.carve(chunk);
-      this.addVegetation(chunk);
-      this.applySavedChanges(chunk);
-      this.lightEngine.compute(chunk);
       this.finalizeChunkGeneration(chunk, key, cx, cz);
     }
   }
@@ -111,6 +109,15 @@ export class ChunkManager {
       this.worker.onerror = (error) => {
         console.error("Chunk worker failed", error);
         this.workerFallback = true;
+        this.worker.terminate();
+        this.worker = null;
+        for (const key of this.generatingSet) {
+          if (!this.pendingSet.has(key)) {
+            this.pending.push(key);
+            this.pendingSet.add(key);
+          }
+        }
+        this.generatingSet.clear();
       };
     } catch (error) {
       console.warn("Chunk worker unavailable", error);
@@ -121,7 +128,7 @@ export class ChunkManager {
   handleWorkerMessage(message) {
     if (!message || message.type !== "chunk-ready") return;
 
-    const { key, cx, cz, blocks, sunLight, blockLight } = message;
+    const { key, cx, cz, blocks } = message;
     if (!key || this.chunks.has(key)) {
       this.generatingSet.delete(key);
       return;
@@ -131,12 +138,11 @@ export class ChunkManager {
 
     const chunk = new Chunk(cx, cz);
     chunk.blocks = new Uint8Array(blocks);
-    chunk.sunLight = new Uint8Array(sunLight);
-    chunk.blockLight = new Uint8Array(blockLight);
     this.finalizeChunkGeneration(chunk, key, cx, cz);
   }
 
   finalizeChunkGeneration(chunk, key, cx, cz) {
+    this.generatingSet.delete(key);
     this.addVegetation(chunk);
     this.applySavedChanges(chunk);
     chunk.hasGenerated = true;
@@ -144,18 +150,26 @@ export class ChunkManager {
     this.chunks.set(key, chunk);
     this.queueChunkForMeshBuild(chunk);
     this.markNeighborsDirty(cx, cz);
-    this.seedWaterFlowFromChunk(chunk);
-    this.notifyChunkReady(key);
   }
 
-  notifyChunkReady(key) {
-    const resolvers = this.chunkReadyResolvers.get(key);
-    if (!resolvers) return;
-    this.chunkReadyResolvers.delete(key);
-    for (const { resolve, timeout } of resolvers) {
-      clearTimeout(timeout);
-      resolve(true);
-    }
+  // Used for the initial spawn, before the streaming worker can return terrain.
+  ensureChunkAt(worldX, worldZ) {
+    const { cx, cz } = this.worldToChunk(worldX, worldZ);
+    const key = this.key(cx, cz);
+    if (this.chunks.has(key)) return;
+    const chunk = new Chunk(cx, cz);
+    this.terrain.generateBase(chunk);
+    this.caves.carve(chunk);
+    this.finalizeChunkGeneration(chunk, key, cx, cz);
+  }
+
+  requestChunkAt(worldX, worldZ) {
+    const { cx, cz } = this.worldToChunk(worldX, worldZ);
+    const key = this.key(cx, cz);
+    if (this.chunks.has(key) || this.generatingSet.has(key)) return;
+    if (this.pendingSet.has(key)) this.pending = this.pending.filter((entry) => entry !== key);
+    this.pending.unshift(key);
+    this.pendingSet.add(key);
   }
 
   rebuildDirtyMeshes(budget, centerCx = 0, centerCz = 0) {
@@ -181,7 +195,10 @@ export class ChunkManager {
 
     for (const chunk of selected) {
       if (!chunk?.dirty || !chunk?.hasGenerated) continue;
-      this.lightEngine.compute(chunk);
+      if (chunk.lightDirty) {
+        this.lightEngine.compute(chunk);
+        chunk.lightDirty = false;
+      }
       this.meshBuilder.build(chunk, 0);
     }
   }
@@ -197,9 +214,17 @@ export class ChunkManager {
       const distance = Math.max(Math.abs(chunk.cx - centerCx), Math.abs(chunk.cz - centerCz));
       if (distance > this.renderDistance) {
         chunk.dispose();
+        chunk.dirty = false;
+        this.dirtySet.delete(key);
         this.chunks.delete(key);
       }
     }
+    this.pending = this.pending.filter((key) => {
+      const [cx, cz] = key.split(",").map(Number);
+      if (Math.max(Math.abs(cx - centerCx), Math.abs(cz - centerCz)) <= this.renderDistance) return true;
+      this.pendingSet.delete(key);
+      return false;
+    });
   }
 
   addVegetation(chunk) {
@@ -272,18 +297,21 @@ export class ChunkManager {
     const chunk = this.chunks.get(this.key(cx, cz));
     if (!chunk) return false;
     const y = Math.floor(worldY);
-    const previousBlock = chunk.getBlock(lx, y, lz);
+    if (chunk.getBlock(lx, y, lz) === blockId) return false;
     if (!chunk.setBlock(lx, y, lz, blockId)) return false;
     const localIndex = Chunk.index(lx, y, lz);
     this.saveManager.setBlockChange(this.key(cx, cz), localIndex, blockId);
     this.queueChunkForMeshBuild(chunk);
-    this.markNeighborsDirty(cx, cz);
-    this.lightEngine.compute(chunk);
+    if (lx === 0) this.queueChunkForMeshBuild(this.chunks.get(this.key(cx - 1, cz)));
+    if (lx === CHUNK_SIZE - 1) this.queueChunkForMeshBuild(this.chunks.get(this.key(cx + 1, cz)));
+    if (lz === 0) this.queueChunkForMeshBuild(this.chunks.get(this.key(cx, cz - 1)));
+    if (lz === CHUNK_SIZE - 1) this.queueChunkForMeshBuild(this.chunks.get(this.key(cx, cz + 1)));
     return true;
   }
 
   getSunLight(worldX, worldY, worldZ) {
-    if (worldY < 0 || worldY >= WORLD_HEIGHT) return 0;
+    if (worldY >= WORLD_HEIGHT) return 15;
+    if (worldY < 0) return 0;
     const { cx, cz, lx, lz } = this.worldToLocal(worldX, worldZ);
     const chunk = this.chunks.get(this.key(cx, cz));
     if (!chunk) return 15;
@@ -299,55 +327,18 @@ export class ChunkManager {
   }
 
   findSpawn() {
+    this.ensureChunkAt(0, 0);
     return this.findSurfacePosition(0, 0);
   }
 
   findSurfacePosition(worldX, worldZ) {
-    for (let y = WORLD_HEIGHT - 2; y > SEA_LEVEL; y--) {
+    for (let y = WORLD_HEIGHT - 2; y >= 0; y--) {
       const block = this.getBlock(worldX, y, worldZ);
       if (block !== Blocks.AIR && block !== Blocks.WATER) {
-        return new THREE.Vector3(Math.floor(worldX) + 0.5, y + 3, Math.floor(worldZ) + 0.5);
+        return new THREE.Vector3(Math.floor(worldX) + 0.5, y + 1.01, Math.floor(worldZ) + 0.5);
       }
     }
     return new THREE.Vector3(Math.floor(worldX) + 0.5, SEA_LEVEL + 20, Math.floor(worldZ) + 0.5);
-  }
-
-  prepareAreaAround(worldX, worldZ, budget = 96) {
-    const { cx, cz } = this.worldToChunk(worldX, worldZ);
-    const targetKey = this.key(cx, cz);
-    this.queueNearbyChunks(cx, cz);
-
-    for (let generated = 0; generated < budget && this.pending.length; generated++) {
-      this.generatePending(1);
-      if (this.chunks.has(targetKey)) break;
-    }
-
-    this.rebuildDirtyMeshes(Math.max(4, Math.floor(budget / 8)), cx, cz);
-    return this.chunks.has(targetKey);
-  }
-
-  waitForChunkLoadedAt(worldX, worldZ, timeoutMs = 10000) {
-    const { cx, cz } = this.worldToChunk(worldX, worldZ);
-    const key = this.key(cx, cz);
-    if (this.chunks.has(key)) return Promise.resolve(true);
-
-    this.queueNearbyChunks(cx, cz);
-    this.generatePending(1);
-
-    return new Promise((resolve, reject) => {
-      const existing = this.chunkReadyResolvers.get(key) || [];
-      const timeout = setTimeout(() => {
-        const resolvers = this.chunkReadyResolvers.get(key) || [];
-        this.chunkReadyResolvers.set(
-          key,
-          resolvers.filter((entry) => entry.timeout !== timeout),
-        );
-        reject(new Error("Chunk generation timed out"));
-      }, timeoutMs);
-
-      existing.push({ resolve, reject, timeout });
-      this.chunkReadyResolvers.set(key, existing);
-    });
   }
 
   hasGeneratedChunkAtWorld(worldX, worldZ) {
@@ -415,18 +406,8 @@ export class ChunkManager {
   }
 
   markNeighborsDirty(cx, cz) {
-    for (let dz = -1; dz <= 1; dz++) {
-      for (let dx = -1; dx <= 1; dx++) {
-        const chunk = this.chunks.get(this.key(cx + dx, cz + dz));
-        if (chunk) this.queueChunkForMeshBuild(chunk);
-      }
-    }
-  }
-
-  shiftWorldOrigin(delta) {
-    for (const chunk of this.chunks.values()) {
-      if (!chunk.mesh) continue;
-      chunk.mesh.position.subtractInPlace(delta);
+    for (const [dx, dz] of [[-1, 0], [1, 0], [0, -1], [0, 1]]) {
+      this.queueChunkForMeshBuild(this.chunks.get(this.key(cx + dx, cz + dz)));
     }
   }
 

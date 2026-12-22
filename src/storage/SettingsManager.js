@@ -60,7 +60,11 @@ export class SettingsManager {
   }
 
   flush() {
-    localStorage.setItem(SETTINGS_KEY, JSON.stringify(this.data));
+    try {
+      localStorage.setItem(SETTINGS_KEY, JSON.stringify(this.data));
+    } catch (error) {
+      console.warn("Could not save settings", error);
+    }
   }
 
   normalizeRenderDistance(value) {
