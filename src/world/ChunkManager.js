@@ -29,10 +29,19 @@ export class ChunkManager {
     this.worker = null;
     this.workerFallback = false;
     this.maxInFlight = 4;
+    this.waterQueue = [];
+    this.waterQueued = new Set();
+    this.waterLevels = new Map();
+    this.waterTimer = 0;
     this.createWorker();
   }
 
   update(playerPosition, deltaSeconds = 0) {
+    this.waterTimer += deltaSeconds;
+    if (this.waterTimer >= 0.2) {
+      this.waterTimer = 0;
+      this.updateWater(64);
+    }
     const playerChunk = this.worldToChunk(playerPosition.x, playerPosition.z);
     const chunkKey = this.key(playerChunk.cx, playerChunk.cz);
     const needsStreamingUpdate = chunkKey !== this.lastPlayerChunkKey || this.lastQueuedRenderDistance !== this.renderDistance;
@@ -150,6 +159,25 @@ export class ChunkManager {
     this.chunks.set(key, chunk);
     this.queueChunkForMeshBuild(chunk);
     this.markNeighborsDirty(cx, cz);
+    this.resumeBoundaryWater(cx, cz);
+  }
+
+  resumeBoundaryWater(cx, cz) {
+    const x0 = cx * CHUNK_SIZE;
+    const z0 = cz * CHUNK_SIZE;
+    for (const [dx, dz] of [[-1, 0], [1, 0], [0, -1], [0, 1]]) {
+      if (!this.chunks.has(this.key(cx + dx, cz + dz))) continue;
+      for (let i = 0; i < CHUNK_SIZE; i++) {
+        const x = x0 + (dx < 0 ? 0 : dx > 0 ? CHUNK_SIZE - 1 : i);
+        const z = z0 + (dz < 0 ? 0 : dz > 0 ? CHUNK_SIZE - 1 : i);
+        for (let y = 0; y < WORLD_HEIGHT; y++) {
+          const a = this.getBlock(x, y, z);
+          const b = this.getBlock(x + dx, y, z + dz);
+          if (a === Blocks.WATER && b === Blocks.AIR) this.queueWater(x, y, z);
+          if (b === Blocks.WATER && a === Blocks.AIR) this.queueWater(x + dx, y, z + dz);
+        }
+      }
+    }
   }
 
   // Used for the initial spawn, before the streaming worker can return terrain.
@@ -291,7 +319,7 @@ export class ChunkManager {
     return chunk.getBlock(lx, Math.floor(worldY), lz);
   }
 
-  setBlock(worldX, worldY, worldZ, blockId) {
+  setBlock(worldX, worldY, worldZ, blockId, fromWater = false) {
     if (worldY < 0 || worldY >= WORLD_HEIGHT) return false;
     const { cx, cz, lx, lz } = this.worldToLocal(worldX, worldZ);
     const chunk = this.chunks.get(this.key(cx, cz));
@@ -299,6 +327,7 @@ export class ChunkManager {
     const y = Math.floor(worldY);
     if (chunk.getBlock(lx, y, lz) === blockId) return false;
     if (!chunk.setBlock(lx, y, lz, blockId)) return false;
+    if (!fromWater) this.waterLevels.delete(`${Math.floor(worldX)},${y},${Math.floor(worldZ)}`);
     const localIndex = Chunk.index(lx, y, lz);
     this.saveManager.setBlockChange(this.key(cx, cz), localIndex, blockId);
     this.queueChunkForMeshBuild(chunk);
@@ -306,7 +335,46 @@ export class ChunkManager {
     if (lx === CHUNK_SIZE - 1) this.queueChunkForMeshBuild(this.chunks.get(this.key(cx + 1, cz)));
     if (lz === 0) this.queueChunkForMeshBuild(this.chunks.get(this.key(cx, cz - 1)));
     if (lz === CHUNK_SIZE - 1) this.queueChunkForMeshBuild(this.chunks.get(this.key(cx, cz + 1)));
+    if (!fromWater) {
+      this.queueWater(worldX, y, worldZ);
+      this.queueWater(worldX, y + 1, worldZ);
+      this.queueWater(worldX - 1, y, worldZ);
+      this.queueWater(worldX + 1, y, worldZ);
+      this.queueWater(worldX, y, worldZ - 1);
+      this.queueWater(worldX, y, worldZ + 1);
+    }
     return true;
+  }
+
+  queueWater(x, y, z) {
+    x = Math.floor(x);
+    y = Math.floor(y);
+    z = Math.floor(z);
+    if (y < 0 || y >= WORLD_HEIGHT || !this.hasGeneratedChunkAtWorld(x, z) ||
+        this.getBlock(x, y, z) !== Blocks.WATER) return;
+    const key = `${x},${y},${z}`;
+    if (this.waterQueued.has(key)) return;
+    this.waterQueued.add(key);
+    this.waterQueue.push([x, y, z, key]);
+  }
+
+  updateWater(budget) {
+    for (let i = 0; i < budget && this.waterQueue.length; i++) {
+      const [x, y, z, key] = this.waterQueue.shift();
+      this.waterQueued.delete(key);
+      if (!this.hasGeneratedChunkAtWorld(x, z) || this.getBlock(x, y, z) !== Blocks.WATER) continue;
+      const level = this.waterLevels.get(key) ?? 0;
+      // Fill downward first, then spread across the four horizontal faces.
+      for (const [nx, ny, nz] of [[x, y - 1, z], [x - 1, y, z], [x + 1, y, z], [x, y, z - 1], [x, y, z + 1]]) {
+        const nextLevel = ny < y ? 0 : level + 1;
+        if (nextLevel > 7) continue;
+        if (ny < 0 || !this.hasGeneratedChunkAtWorld(nx, nz) || this.getBlock(nx, ny, nz) !== Blocks.AIR) continue;
+        if (this.setBlock(nx, ny, nz, Blocks.WATER, true)) {
+          this.waterLevels.set(`${nx},${ny},${nz}`, nextLevel);
+          this.queueWater(nx, ny, nz);
+        }
+      }
+    }
   }
 
   getSunLight(worldX, worldY, worldZ) {

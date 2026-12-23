@@ -115,3 +115,15 @@ test("new saves have a usable hotbar and named worlds retain edits", async () =>
   assert.equal(loaded.getChunkChanges("0,0")[10], Blocks.PLANKS);
   delete globalThis.localStorage;
 });
+
+test("water flows into opened blocks and crosses loaded chunk boundaries", () => {
+  const manager = makeManager();
+  manager.ensureChunkAt(0, 0);
+  manager.ensureChunkAt(16, 0);
+  manager.setBlock(15, 95, 4, Blocks.WATER);
+  manager.setBlock(16, 95, 4, Blocks.STONE);
+  manager.setBlock(16, 95, 4, Blocks.AIR);
+  for (let i = 0; i < 20; i++) manager.updateWater(64);
+  assert.equal(manager.getBlock(16, 95, 4), Blocks.WATER);
+  assert.equal(manager.getBlock(15, 94, 4), Blocks.WATER);
+});

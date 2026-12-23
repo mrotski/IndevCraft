@@ -85,7 +85,7 @@ export class CaveGenerator {
           if (dx * dx + dy * dy + dz * dz <= 1) {
             const block = chunk.getBlock(localX, y, localZ);
             if (block !== Blocks.WATER) {
-              chunk.setBlock(localX, y, localZ, Blocks.AIR);
+              chunk.setBlock(localX, y, localZ, y <= SEA_LEVEL ? Blocks.WATER : Blocks.AIR);
             }
           }
         }
